@@ -508,7 +508,8 @@ impl El {
     /// texture until the subtree's draw output changes, including while an ancestor's
     /// [`live_offset`](Self::live_offset) or [`live_scale`](Self::live_scale) moves it. While a
     /// spring, transition, or effect slot inside the subtree is active, it draws live and
-    /// re-caches once settled.
+    /// re-caches once settled. Without a GPU device the CPU painter keeps the same band of
+    /// pixels and composites it across the same live moves, under a byte budget.
     pub fn cache(mut self) -> Self {
         self.vis_flags.set(VisualFlags::CACHE, true);
         self

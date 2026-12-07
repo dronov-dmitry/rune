@@ -72,11 +72,11 @@ pub(crate) fn paint_subtree_pixels(
             let extra = (tiles.len() / 24).min(pool.threads().saturating_sub(1));
             let exec = PoolExec { pool, extra };
             let wide = PoolExec { pool, extra: pool.threads().saturating_sub(1) };
-            let _ = raster::run(&scene, &bins, &mut target, &tiles, &exec, &wide);
+            let _ = raster::run(&scene, &bins, &mut target, &tiles, &exec, &wide, None);
         }
         None => {
             let one = raster::Spawn(1);
-            let _ = raster::run(&scene, &bins, &mut target, &tiles, &one, &one);
+            let _ = raster::run(&scene, &bins, &mut target, &tiles, &one, &one, None);
         }
     }
 

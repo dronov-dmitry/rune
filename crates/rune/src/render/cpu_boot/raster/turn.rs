@@ -41,7 +41,7 @@ pub(super) fn prerender(scene: &Scene<'_>, bins: &Bins, tiles: &[u32], exec: &dy
         let part_bins = Bins::of(&part);
         let mut px = vec![0u8; w as usize * h as usize * 4];
         let all: Vec<u32> = (0..part_bins.tile_count() as u32).collect();
-        super::run(&part, &part_bins, &mut Target::new(&mut px, w, h), &all, exec, wide);
+        super::run(&part, &part_bins, &mut Target::new(&mut px, w, h), &all, exec, wide, None);
         if out.is_empty() { out.resize_with(bins.layers.len(), || None); }
         out[p] = Some(Turned { target: t, px });
     }

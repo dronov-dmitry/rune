@@ -489,6 +489,7 @@ mod live {
             };
             match painted {
                 Ok(painted) => {
+                    painter.apply_caches(&mut rt.text.atlas.resident_caches);
                     let captures = rt.take_frame_captures();
                     if !captures.is_empty() {
                         crate::frame::capture::capture_cpu_buffer(
@@ -514,6 +515,7 @@ mod live {
                         )
                     {
                         crate::marks::mark_once(&DEGRADED_PAINT, "cpu_first.degraded_paint");
+                        painter.apply_caches(&mut rt.text.atlas.resident_caches);
                         let captures = rt.take_frame_captures();
                         if !captures.is_empty() {
                             crate::frame::capture::capture_cpu_buffer(

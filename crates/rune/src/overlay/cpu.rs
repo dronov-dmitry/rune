@@ -351,6 +351,7 @@ impl<S: LayeredSeam> CpuPaintEngine<S> {
             Err(reason) => return self.handle_non_degradable(name, reason),
         };
         self.active_degraded = degraded;
+        self.painter.apply_caches(&mut rt.text.atlas.resident_caches);
         if rt.has_pending_after_presented() {
             self.presenter.invalidate_full();
         }

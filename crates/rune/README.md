@@ -110,7 +110,10 @@ libraries are linked (clipboard then uses `wl-clipboard-rs` over Wayland data-co
   bind directly through `Live<f32>` (`El::live_opacity`, `El::live_translate`, `El::live_scale`)
   and `Tx::live_only()` with zero view commits per frame (see `examples/live-values`). Scaling
   does not clip to the element's box; clip an unscaled parent viewport (`.clip_soft(0.0)` or
-  `.clip_rounded(r)`).
+  `.clip_rounded(r)`). A dense drawing that pans or zooms (a plan, a chart, a large diagram) can
+  call `.cache()` once: its settled contents become one layer that moves and scales as a texture
+  on both the GPU renderer and `CpuPainter`, with the exact drawing redrawn after the camera
+  rests (`cargo run --profile perf -p rune --example cache_pan_zoom_cpu` measures the CPU path).
 - **Off-thread work:** `rune::Latest<T>` runs debounced latest-wins queries on a bounded worker
   pool and wakes `poll` once with the newest answer; `rune::task::spawn` and `rune::task::serve`
   run one-off tasks and long-lived services off the UI thread; `rune::machine` models modal/timed

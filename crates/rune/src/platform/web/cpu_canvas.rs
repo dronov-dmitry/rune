@@ -207,6 +207,7 @@ impl CpuCanvas {
             },
         };
         self.last_degraded = degraded;
+        self.painter.apply_caches(&mut rt.text.atlas.resident_caches);
         let put = crate::time::Instant::now();
         let plan = self.painter.upload_plan(&painted, (w, h));
         // When the frame scrolled cleanly, shift the moved region inside the opaque 2D canvas

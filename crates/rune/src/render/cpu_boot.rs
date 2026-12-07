@@ -29,6 +29,7 @@ use crate::text::{Atlas, FontSmoothing};
 mod backdrop;
 pub(super) mod bin;
 mod blend;
+mod cache;
 mod damage;
 mod drift;
 mod fill;
@@ -42,6 +43,8 @@ mod shade;
 pub(crate) mod subtree;
 pub(crate) mod tool;
 
+#[cfg(test)]
+mod cache_tests;
 #[cfg(test)]
 mod conic_tests;
 #[cfg(test)]
@@ -428,7 +431,7 @@ pub fn paint(scene: &Scene<'_>, target: &mut Target<'_>, threads: usize) -> Resu
     let bins = bin::Bins::of(scene);
     let binned = crate::time::now();
     let tiles: Vec<u32> = (0..bins.tile_count() as u32).collect();
-    let mut report = raster::run(scene, &bins, target, &tiles, &raster::Spawn(threads.max(1)), &raster::Spawn(threads.max(1)));
+    let mut report = raster::run(scene, &bins, target, &tiles, &raster::Spawn(threads.max(1)), &raster::Spawn(threads.max(1)), None);
     let done = crate::time::now();
     report.bin_ns = ns(binned - start);
     report.raster_ns = ns(done - binned);

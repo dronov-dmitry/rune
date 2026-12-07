@@ -17,6 +17,7 @@ use segments::{Occluder, Segment, centres, row_segments};
 use super::bin::{Bins, Show, Solid, TILE_H, TILE_W, interior, intersect};
 use super::backdrop;
 use super::blend::{self, Src, q};
+use super::cache::Samples;
 use super::shade::{self, Clip};
 use super::{Report, Scene, Target};
 use crate::render::instance::shader_consts;
@@ -25,7 +26,7 @@ use crate::render::{Instance, Kind};
 const TILE_PX: usize = (TILE_W * TILE_H) as usize;
 
 /// Paints tiles on exec's threads; backdrop blurs, taken between phases, go on wide's.
-pub(super) fn run(scene: &Scene<'_>, bins: &Bins, target: &mut Target<'_>, tiles: &[u32], exec: &dyn Exec, wide: &dyn Exec) -> Report {
+pub(super) fn run<'a>(scene: &Scene<'_>, bins: &Bins, target: &mut Target<'_>, tiles: &[u32], exec: &dyn Exec, wide: &dyn Exec, samples: Option<&'a Samples<'a>>) -> Report {
     let surface = Surface { base: target.pixels.as_mut_ptr(), len: target.pixels.len(), stride: target.stride };
     let clear = scene.clear.map(|c| c.clamp(0.0, 1.0) * 255.0);
     let clear = [q(clear[2]), q(clear[1]), q(clear[0]), q(clear[3])];
@@ -67,7 +68,23 @@ pub(super) fn run(scene: &Scene<'_>, bins: &Bins, target: &mut Target<'_>, tiles
                 let list = bins.tile(t);
                 let (a, b) = (list.partition_point(|&n| n < from), list.partition_point(|&n| n < until));
                 painter.occluders(&list[a..b]);
+                // A cached subtree composites its kept band in one go: everything from its marker
+                // to its end draws nothing else.
+                let mut skip_to = None;
                 for &n in &list[a..b] {
+                    if let Some(end) = skip_to {
+                        if n >= end { skip_to = None; }
+                        continue;
+                    }
+                    if let Some((sample, image)) = samples.and_then(|s| s.get(n)) {
+                        let b = bins.bounds[n as usize];
+                        let tile = painter.tile;
+                        let r = [(b[0] as u32).max(tile[0]), (b[1] as u32).max(tile[1]), (b[2] as u32).min(tile[2]), (b[3] as u32).min(tile[3])];
+                        painter.n = sample.end;
+                        if r[2] > r[0] && r[3] > r[1] { painter.sample(n, r, image); }
+                        skip_to = Some(sample.end);
+                        continue;
+                    }
                     let b = bins.bounds[n as usize];
                     let tile = painter.tile;
                     let r = [(b[0] as u32).max(tile[0]), (b[1] as u32).max(tile[1]), (b[2] as u32).min(tile[2]), (b[3] as u32).min(tile[3])];
@@ -423,6 +440,31 @@ impl Painter<'_, '_> {
                 }
                 let c = s.map(|v| v * opacity * a * h);
                 if c != [0.0; 4] { self.put(x, y, c); }
+            }
+        }
+        self.segs = segs;
+    }
+
+    /// A cached layer's kept band over pixels `r`, composited as its end would composite the
+    /// layer's own scratch: by its opacity and clip, one texel at a time.
+    fn sample(&mut self, n: u32, r: [u32; 4], image: &super::cache::Image) {
+        let begin = &self.scene.instances[n as usize];
+        let now = [begin.rect[0], begin.rect[1], begin.rect[2], begin.rect[3]];
+        let clip = Clip::of_stops(begin, self.scene.fade_stops);
+        let opacity = begin.fill[3];
+        let segs = self.segments(r, None, &clip);
+        for (y, seg) in row_segments(&segs, r[1]..r[3]) {
+            let py = y as f32 + 0.5;
+            let (whole, vis) = (seg.whole, &seg.vis);
+            for (va, vb) in vis.iter() {
+                for x in va..vb {
+                    let px = x as f32 + 0.5;
+                    let a = if px >= whole.0 && px <= whole.1 { 1.0 } else { clip.alpha([px, py]) };
+                    let mut c = image.sample(now, px, py);
+                    if opacity != 1.0 { c = c.map(|v| v * opacity); }
+                    if a != 1.0 { c = c.map(|v| v * a); }
+                    if c != [0.0; 4] { self.put(x, y, c); }
+                }
             }
         }
         self.segs = segs;

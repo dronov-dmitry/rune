@@ -6,6 +6,7 @@
 use crate::time::Instant;
 
 use super::bin::{Bins, BinsScratch, TILE_H, TILE_W};
+use super::cache::LayerCaches;
 use crate::render::{INSTANCE_WORDS, Instance, Kind, word};
 use super::pool::Pool;
 use super::{NeedsGpu, Report, Scene, Target, damage, raster, scroll};
@@ -45,6 +46,8 @@ pub struct CpuPainter {
     spare_bins: Bins,
     bins_scratch: BinsScratch,
     redo: Vec<bool>,
+    /// `El::cache` bands: settled subtrees kept as pixels across live pan and zoom.
+    caches: LayerCaches,
 }
 
 /// Instances a frame may recolour and still take `recoloured`.
@@ -112,8 +115,27 @@ impl CpuPainter {
             spare_bins: Bins::default(),
             bins_scratch: BinsScratch::default(),
             redo: Vec::new(),
+            caches: LayerCaches::new(),
         }
     }
+
+    /// Sets the byte budget for `El::cache` bands on this painter (32 MiB by default). A band
+    /// that doesn't fit paints live instead.
+    pub fn set_cache_budget(&mut self, bytes: u64) { self.caches.set_budget(bytes); }
+
+    /// The byte budget for `El::cache` bands.
+    pub fn cache_budget(&self) -> u64 { self.caches.budget() }
+
+    /// Bytes held by kept `El::cache` bands.
+    pub fn cache_bytes(&self) -> u64 { self.caches.bytes() }
+
+    /// How many subtrees keep a band.
+    pub fn cache_entries(&self) -> usize { self.caches.entries() }
+
+    /// Publishes the bands this painter keeps to a runtime's `resident_caches`, so the runtime
+    /// emits only a cache marker for those subtrees and this painter composites the band. A host
+    /// calls this after a frame; until it does, the subtrees paint live.
+    pub fn apply_caches(&self, resident: &mut std::collections::HashMap<u64, u64>) { self.caches.apply_caches(resident); }
 
     /// Captures the isolated element subtree named `key` from `rt` into straight-alpha sRGB
     /// [`Pixels`](crate::Pixels) at `rt`'s physical scale, with transparent background outside the
@@ -172,7 +194,9 @@ impl CpuPainter {
         super::check_target(scene, target)?;
         let start = crate::time::now();
         // A recoloured frame draws what the last one did, so whatever it needed it still does.
-        if self.flags == Some(scene.flags()) && let Some(p) = self.recoloured(scene, target, start) { return Ok(p); }
+        // A kept cache band is not in the instance list (only its marker is), so the recolour fast
+        // path would draw an empty layer: take the full path while any band is kept.
+        if self.caches.entries() == 0 && self.flags == Some(scene.flags()) && let Some(p) = self.recoloured(scene, target, start) { return Ok(p); }
         if let Some(why) = scene.blocking_needs_gpu() { return Err(why); }
         self.flags = Some(scene.flags());
         self.spare_bins.refill(scene, &mut self.bins_scratch);
@@ -184,6 +208,9 @@ impl CpuPainter {
         let all = self.hashes.is_empty();
         let resized = self.size != scene.size;
         let bins = &self.spare_bins;
+        // Which cached subtrees composite a kept band this frame, and which need their band
+        // painted again once the window's own raster is done.
+        let plan = self.caches.plan(scene, bins);
         // A tile's hash last frame. After a resize, a tile keeps its place (the buffer's rows
         // don't move), so one whole in both sizes compares with itself; one cut by either
         // edge holds pixels that were never painted.
@@ -236,7 +263,13 @@ impl CpuPainter {
         self.resets = scene.atlas_resets;
         let hashed = crate::time::now();
         let extra = (self.dirty.len() / TILES_PER_THREAD).min(self.pool.threads() - 1);
-        let mut report = raster::run(scene, bins, target, &self.dirty, &Threads { pool: &self.pool, extra }, &Threads { pool: &self.pool, extra: self.pool.threads() - 1 });
+        let mut report = {
+            let samples = plan.view(&self.caches);
+            raster::run(scene, bins, target, &self.dirty, &Threads { pool: &self.pool, extra }, &Threads { pool: &self.pool, extra: self.pool.threads() - 1 }, Some(&samples))
+        };
+        if !plan.recaptures.is_empty() {
+            self.caches.capture(scene, &plan.recaptures, &Threads { pool: &self.pool, extra: self.pool.threads() - 1 });
+        }
         let done = crate::time::now();
         report.bin_ns = super::ns(binned - start);
         report.raster_ns = super::ns(done - hashed);
@@ -341,7 +374,7 @@ impl CpuPainter {
         }
         let hashed = crate::time::now();
         let extra = (self.dirty.len() / TILES_PER_THREAD).min(self.pool.threads() - 1);
-        let mut report = if self.dirty.is_empty() { Report::default() } else { raster::run(scene, bins, target, &self.dirty, &Threads { pool: &self.pool, extra }, &Threads { pool: &self.pool, extra: self.pool.threads() - 1 }) };
+        let mut report = if self.dirty.is_empty() { Report::default() } else { raster::run(scene, bins, target, &self.dirty, &Threads { pool: &self.pool, extra }, &Threads { pool: &self.pool, extra: self.pool.threads() - 1 }, None) };
         let done = crate::time::now();
         report.raster_ns = super::ns(done - hashed);
         report.total_ns = super::ns(done - start);
