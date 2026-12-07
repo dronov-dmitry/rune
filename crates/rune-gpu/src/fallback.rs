@@ -35,6 +35,7 @@
 
 use std::time::Duration;
 
+use crate::adapter_choice::backend_rank;
 use rune_core::machine::Effects;
 use rune_core::time::Instant;
 
@@ -157,12 +158,13 @@ pub(crate) fn same_pci(a: &str, b: &str) -> bool {
 /// values in attempt order (first element tried first).
 ///
 /// Filters out already-tried adapters and adapters that do not support the surface, then orders:
-/// 1. Hardware adapters before software adapters (`DeviceType::Cpu`, e.g. WARP).
+/// 1. Hardware adapters before software adapters (`DeviceType::Cpu`, e.g. WARP or lavapipe).
 /// 2. Adapters on the Wayland compositor's PCI device (if known) before other devices.
 /// 3. Hardware adapters driving a desktop display (in `displays` order, primary first).
 /// 4. Translucent-capable adapters first when `want_translucent` is true (without dropping
 ///    opaque-only adapters so a window can still degrade to opaque if needed).
-/// 5. [`power_rank`] (integrated -> discrete -> virtual -> other -> cpu), then enumeration order.
+/// 5. Vulkan before GL/GLES before other backends.
+/// 6. [`power_rank`] (integrated -> discrete -> virtual -> other -> cpu), then enumeration order.
 pub fn order_fallbacks(
     tried: &[Candidate],
     candidates: &[Candidate],
@@ -193,6 +195,7 @@ pub fn order_fallbacks(
             not_compositor,
             display_rank,
             lacks_translucent,
+            backend_rank(candidate.backend),
             power_rank(candidate.device_type),
             candidate.index,
         )

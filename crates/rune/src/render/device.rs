@@ -169,9 +169,15 @@ impl Gpu {
         let mut adapters: Vec<wgpu::Adapter> = Vec::new();
         let mut candidates: Vec<Candidate> = Vec::new();
         let mut widened = false;
+        let choice = crate::gpu::pick::adapter_choice();
         let enumerate = |inst: &wgpu::Instance, tried: &[Candidate]| {
             let list = pollster::block_on(inst.enumerate_adapters(Self::default_backends()));
-            let cands: Vec<_> = list.iter().enumerate().map(|(i, o)| Self::candidate_info(i, o, surface)).collect();
+            let cands: Vec<_> = list
+                .iter()
+                .enumerate()
+                .filter(|(_, o)| choice.accepts(o.get_info().backend))
+                .map(|(i, o)| Self::candidate_info(i, o, surface))
+                .collect();
             let ordered = fallback::order_fallbacks(tried, &cands, &crate::gpu::pick::display_devices(), compositor.as_deref(), translucent);
             (list, cands, ordered)
         };

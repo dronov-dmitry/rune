@@ -581,9 +581,13 @@ impl Gpu {
                 .map_err(|message| SurfaceSetupError { kind: Failure::SurfaceCreate, message })?,
         };
         let mut adapters = Self::enumerate_adapters_serialized(&instance);
+        // A fallback stays on the backend `RUNE_GPU_BACKEND` named; automatic selection keeps
+        // every adapter (software ones included, as its fallback order expects).
+        let choice = crate::gpu::pick::adapter_choice();
         let mut candidates: Vec<Candidate> = adapters
             .iter()
             .enumerate()
+            .filter(|(_, adapter)| choice.accepts(adapter.get_info().backend))
             .map(|(i, adapter)| Self::candidate_info(i, adapter, surface_ref(&surface)))
             .collect();
         let ordered = fallback::order_fallbacks(
@@ -678,6 +682,7 @@ impl Gpu {
                             candidates = adapters
                                 .iter()
                                 .enumerate()
+                                .filter(|(_, adapter)| choice.accepts(adapter.get_info().backend))
                                 .map(|(i, adapter)| Self::candidate_info(i, adapter, surface_ref(&surface)))
                                 .collect();
                             let ordered = fallback::order_fallbacks(
