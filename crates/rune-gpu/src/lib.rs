@@ -2,8 +2,11 @@
 //! Rune's native Apple Metal backend. On macOS and iOS, `metal-backend` (on by default) provides
 //! the native Metal backend (`metal`) alongside wgpu's: a Mac app draws with the native one
 //! unless `GpuBackend::Wgpu` or `RUNE_GPU_BACKEND=wgpu` selects wgpu's, and an iOS app draws with
-//! wgpu's unless it chooses `GpuBackend::Metal`. Apps normally reach this crate through `rune`.
+//! wgpu's unless it chooses `GpuBackend::Metal`. On Linux and other native non-Apple targets,
+//! `RUNE_GPU_BACKEND=vulkan|gl|cpu` selects the wgpu backend, with GL/GLES as the fallback when
+//! the host has no hardware Vulkan adapter. Apps normally reach this crate through `rune`.
 
+pub mod adapter_choice;
 pub mod backend;
 pub mod configure;
 #[cfg(any(target_os = "windows", test))]
@@ -26,6 +29,8 @@ mod msl_version;
 mod naga_override_tests;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pick;
+#[cfg(not(target_arch = "wasm32"))]
+mod pick_select;
 pub mod power;
 #[cfg(any(test, all(target_vendor = "apple", feature = "metal-backend")))]
 mod shared_texture;

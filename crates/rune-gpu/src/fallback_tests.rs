@@ -269,6 +269,16 @@ fn order_fallbacks_prefers_display_compositor_and_translucency_while_keeping_sof
 }
 
 #[test]
+fn order_fallbacks_tries_vulkan_before_gl_on_the_same_device() {
+    use wgpu::Backend::{Gl, Vulkan};
+    use wgpu::DeviceType::DiscreteGpu;
+
+    let gl = candidate(0, "NVIDIA GeForce RTX 5070", Gl, DiscreteGpu, 0x10de, 0x2c05, "0000:01:00.0", true, true);
+    let vulkan = candidate(1, "NVIDIA GeForce RTX 5070", Vulkan, DiscreteGpu, 0x10de, 0x2c05, "0000:01:00.0", true, true);
+    assert_eq!(order_fallbacks(&[], &[gl, vulkan], &[], None, false), vec![1, 0]);
+}
+
+#[test]
 fn repeated_losses_within_forgive_window_fall_back_to_software_then_give_up() {
     let mut now = rune_core::time::now();
     let mut state = LossState::default();

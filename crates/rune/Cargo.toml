@@ -305,9 +305,10 @@ libc = { workspace = true }
 serde = { workspace = true, optional = true }
 zbus = { version = "5.19", default-features = false, features = ["async-io"], optional = true }
 
-# wgpu's Vulkan backend everywhere but Windows (D3D12 above) and Apple (Metal above).
+# wgpu's Vulkan backend everywhere but Windows (D3D12 above) and Apple (Metal above), plus GLES
+# so a Linux machine with OpenGL and no hardware Vulkan draws on the GPU instead of `CpuPainter`.
 [target.'cfg(all(not(target_vendor = "apple"), not(target_arch = "wasm32"), not(target_os = "windows")))'.dependencies]
-wgpu = { workspace = true, features = ["vulkan"] }
+wgpu = { workspace = true, features = ["vulkan", "gles"] }
 
 # build.rs hashes the uber shader's WGSL; share the same feature set as the normal dependency.
 [build-dependencies]

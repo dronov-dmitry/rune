@@ -48,17 +48,21 @@ pub(crate) fn prefer(instance: &wgpu::Instance, surface: &wgpu::Surface<'_>, pic
     if mode(surface, &pick.adapter).is_some() {
         return pick.adapter.clone();
     }
+    let choice = crate::gpu::pick::adapter_choice();
     let mut able: Vec<_> = pollster::block_on(instance.enumerate_adapters(enumerate_backends()))
         .into_iter()
         .filter(|candidate| {
             let info = candidate.get_info();
-            pick.shows(&info) && takes_over(pick.adapter.get_info().device_type, info.device_type)
-                && candidate.is_surface_supported(surface) && mode(surface, candidate).is_some()
+            choice.accepts(info.backend)
+                && pick.shows(&info)
+                && takes_over(pick.adapter.get_info().device_type, info.device_type)
+                && candidate.is_surface_supported(surface)
+                && mode(surface, candidate).is_some()
         })
         .collect();
     able.sort_by_key(|candidate| {
         let info = candidate.get_info();
-        (!pick.on_compositor_device(&info), crate::gpu::pick::power_rank(info.device_type))
+        (!pick.on_compositor_device(&info), crate::gpu::adapter_choice::backend_rank(info.backend), crate::gpu::pick::power_rank(info.device_type))
     });
     able.into_iter().next().unwrap_or_else(|| pick.adapter.clone())
 }

@@ -128,7 +128,7 @@ Every host drives a `Runtime<S>` (or multiple runtimes) through the same commit/
 
 `crates/rune-gpu` dispatches GPU work across platforms:
 
-- **wgpu**: D3D12 on Windows (with WARP software fallback), Vulkan on Linux, Vulkan and GLES on Android, Metal on Apple, and WebGPU (or optional WebGL2) on `wasm32`.
+- **wgpu**: D3D12 on Windows (with WARP software fallback), Vulkan on Linux (with a GL/GLES fallback when no hardware Vulkan exists), Vulkan and GLES on Android, Metal on Apple, and WebGPU (or optional WebGL2) on `wasm32`.
 - **Native Apple Metal backend** (`metal-backend` feature, default on in `rune` and `rune-gpu`): plugs Rune's native `objc2-metal` implementation into wgpu's `custom` backend on Apple targets. macOS apps use it by default (opt out with `App::gpu_backend(GpuBackend::Wgpu)` or `RUNE_GPU_BACKEND=wgpu`); iOS apps default to wgpu unless they choose `GpuBackend::Metal`.
 - **Analytic GPU springs** (`crates/rune-gpu/src/springs.rs`): opt-in retained translation/opacity tracks evaluated on the GPU while layout, hit testing, and presence stay CPU-owned.
 

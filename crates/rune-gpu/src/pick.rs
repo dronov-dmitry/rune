@@ -32,10 +32,18 @@
 //! follows the same rule: the named adapter (or error), else the power preference if set, else
 //! the GPU a window would get, never falling back to lowest power when a display GPU exists.
 //! Without overrides, a compositor device or a display's GPU, Rune takes the lowest-power
-//! adapter. `RUNE_GPU_LOG=1` prints every pick in a process with its reason; without it, a
-//! machine with more than one GPU still prints the first once per process.
+//! adapter. `RUNE_GPU_LOG=1` prints every pick in a process with its reason; without it, the
+//! first pick still prints once per process.
+//!
+//! `RUNE_GPU_BACKEND` narrows the wgpu backends: `vulkan` (`vk`) takes a Vulkan adapter only,
+//! `gl`/`gles`/`opengl`/`egl` a GL/GLES one, and `cpu` picks no GPU at all so an opaque window
+//! stays on `CpuPainter`. Unset, `auto` and `wgpu` keep automatic selection, which orders a
+//! hardware Vulkan adapter before a hardware GL/GLES adapter and keeps software adapters last:
+//! on a machine without hardware Vulkan, Rune draws through GL instead of `CpuPainter`.
 
+use crate::adapter_choice::AdapterChoice;
 use crate::fallback::same_pci;
+use crate::pick_select::{by_display, by_name, by_pci, enumerate_backends, request};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reason {
@@ -194,18 +202,29 @@ where
 }
 
 /// The adapter for `surface` (or for offscreen work without one, unless it's for a surface not
-/// made yet: `presented`), by the order in the module docs.
+/// made yet: `presented`), by the order in the module docs. `RUNE_GPU_BACKEND` (`vulkan`, `gl`,
+/// `cpu`) narrows the candidates or asks for the CPU painter; [`AdapterChoice::Cpu`] returns an
+/// error so `CpuFirst::Auto` keeps its window on `CpuPainter`.
 pub fn pick(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'_>>, presented: bool) -> Result<Pick, String> {
-    // DX12: the same order through DXGI's adapter list, and only the chosen adapter goes to wgpu.
-    #[cfg(target_os = "windows")]
-    if let Some(picked) = dxgi::pick(instance, surface, presented) {
-        let (pick, adapters) = picked.inspect_err(|error| log_failure(error))?;
-        return Ok(log(pick, Some(adapters)));
+    let choice = adapter_choice();
+    if matches!(choice, AdapterChoice::Cpu) {
+        let error = "no GPU adapter: RUNE_GPU_BACKEND=cpu selects the CPU painter".to_owned();
+        log_failure(&error);
+        return Err(error);
     }
-    let usable = |adapter: &wgpu::Adapter| surface.is_none_or(|s| adapter.is_surface_supported(s));
+    // DX12: the same order through DXGI's adapter list, and only the chosen adapter goes to wgpu.
+    // An explicit `RUNE_GPU_BACKEND` chooses another wgpu backend, so DXGI does not answer for it.
+    #[cfg(target_os = "windows")]
+    if matches!(choice, AdapterChoice::Automatic) {
+        if let Some(picked) = dxgi::pick(instance, surface, presented) {
+            let (pick, _) = picked.inspect_err(|error| log_failure(error))?;
+            return Ok(log(pick, choice));
+        }
+    }
+    let usable = |adapter: &wgpu::Adapter| choice.accepts(adapter.get_info().backend) && surface.is_none_or(|s| adapter.is_surface_supported(s));
     let compositor = compositor_pci();
     let env_name = rune_core::env::var("WGPU_ADAPTER_NAME");
-    let (adapter, reason, enumerated) = pick_with(
+    let (adapter, reason, _) = pick_with(
         env_name.as_deref(),
         wgpu::PowerPreference::from_env(),
         crate::power::preferred(),
@@ -214,19 +233,31 @@ pub fn pick(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'_>>, pres
         surface.is_some(),
         presented,
         || {
-            let adapters = pollster::block_on(instance.enumerate_adapters(crate::backend::default_wgpu_backends()));
+            let adapters = pollster::block_on(instance.enumerate_adapters(enumerate_backends(choice)));
             let infos: Vec<_> = adapters.iter().map(|a| (a.get_info(), usable(a))).collect();
             (adapters, infos)
         },
-        |power| request(instance, surface, power),
+        |power| request(instance, surface, power, choice),
     )?;
-    Ok(log(Pick { adapter, reason, compositor }, enumerated))
+    Ok(log(Pick { adapter, reason, compositor }, choice))
 }
 
 /// Picks a software GPU adapter (`DeviceType::Cpu`: DX12 WARP on Windows, `force_fallback_adapter`
 /// elsewhere) for repeated device-loss fallback. Refuses when `WGPU_ADAPTER_NAME` pins an adapter,
-/// and never returns a hardware adapter.
+/// when `RUNE_GPU_BACKEND=cpu` asks for the CPU painter, or when an explicit `RUNE_GPU_BACKEND`
+/// (`vulkan`/`gl`) keeps the process on its named backend, and never returns a hardware adapter.
 pub fn pick_software(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Result<Pick, String> {
+    let choice = adapter_choice();
+    if matches!(choice, AdapterChoice::Cpu) {
+        let error = "no software GPU adapter: RUNE_GPU_BACKEND=cpu selects the CPU painter".to_owned();
+        log_failure(&error);
+        return Err(error);
+    }
+    if choice.is_explicit() {
+        let error = format!("software fallback is disabled while RUNE_GPU_BACKEND={}", choice.describe());
+        log_failure(&error);
+        return Err(error);
+    }
     if env_policy() == crate::fallback::Policy::Pinned {
         let error = "software fallback is disabled while WGPU_ADAPTER_NAME is set".to_owned();
         log_failure(&error);
@@ -235,7 +266,7 @@ pub fn pick_software(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'
     #[cfg(target_os = "windows")]
     if let Some(picked) = dxgi::pick_software(instance, surface) {
         let pick = picked.inspect_err(|error| log_failure(error))?;
-        return Ok(log(pick, None));
+        return Ok(log(pick, choice));
     }
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::LowPower,
@@ -250,29 +281,7 @@ pub fn pick_software(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'
             adapter.get_info().device_type
         ));
     }
-    Ok(log(Pick { adapter, reason: Reason::SoftwareFallback, compositor: None }, None))
-}
-
-fn request(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'_>>, power_preference: wgpu::PowerPreference) -> Result<wgpu::Adapter, String> {
-    pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference,
-        force_fallback_adapter: false,
-        compatible_surface: surface,
-        apply_limit_buckets: false,
-    }))
-    .map_err(|error| format!("no GPU adapter: {error}"))
-}
-
-/// The first usable adapter whose name contains `name`, ignoring case.
-fn by_name(name: &str, adapters: &[(wgpu::AdapterInfo, bool)]) -> Option<usize> {
-    let name = name.to_lowercase();
-    adapters.iter().position(|(info, usable)| *usable && info.name.to_lowercase().contains(&name))
-}
-
-/// The usable adapter on PCI device `pci`, Vulkan first.
-fn by_pci(pci: &str, adapters: &[(wgpu::AdapterInfo, bool)]) -> Option<usize> {
-    let on = |(info, usable): &(wgpu::AdapterInfo, bool)| *usable && same_pci(pci, &info.device_pci_bus_id);
-    adapters.iter().position(|a| on(a) && a.0.backend == wgpu::Backend::Vulkan).or_else(|| adapters.iter().position(on))
+    Ok(log(Pick { adapter, reason: Reason::SoftwareFallback, compositor: None }, choice))
 }
 
 /// Windows: the pick made from DXGI's adapter list, which makes no device and loads no driver;
@@ -484,14 +493,6 @@ mod dxgi {
     }
 }
 
-/// The usable hardware adapter for the first of `displays` (PCI vendor and device IDs, the
-/// primary display's first) that has one.
-fn by_display(displays: &[(u32, u32)], adapters: &[(wgpu::AdapterInfo, bool)]) -> Option<usize> {
-    displays.iter().find_map(|ids| {
-        adapters.iter().position(|(info, usable)| *usable && info.device_type != wgpu::DeviceType::Cpu && (info.vendor, info.device) == *ids)
-    })
-}
-
 /// PCI vendor ID of Microsoft's WARP software rasterizer (`Microsoft Basic Render Driver`).
 #[doc(hidden)]
 pub const WARP_VENDOR_ID: u32 = 0x1414;
@@ -590,15 +591,33 @@ fn pci_ids(id: &str) -> Option<(u32, u32)> {
     Some((field("VEN_")?, field("DEV_")?))
 }
 
-fn log(pick: Pick, adapters: Option<usize>) -> Pick {
+fn log(pick: Pick, choice: AdapterChoice) -> Pick {
     static FIRST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
-    if gpu_log() || (adapters.is_some_and(|n| n > 1) && FIRST.swap(false, std::sync::atomic::Ordering::Relaxed)) {
+    // One line per process even without `RUNE_GPU_LOG`: support and CI need to know which backend,
+    // adapter, device type and driver drew, whichever backend won (`RUNE_GPU_LOG=1` logs every
+    // pick, each window and overlay included).
+    if FIRST.swap(false, std::sync::atomic::Ordering::Relaxed) || gpu_log() {
         let info = pick.adapter.get_info();
         let pci = if info.device_pci_bus_id.is_empty() { String::new() } else { format!(", {}", info.device_pci_bus_id) };
+        let driver = if info.driver.is_empty() { String::new() } else { format!(", driver {}", info.driver) };
         let compositor = pick.compositor.as_deref().map(|c| format!("; compositor on {c}")).unwrap_or_default();
-        eprintln!("rune: GPU {:?} ({}; {:?}, {:?}{pci}): {}{compositor}", info.name, crate::backend::label(&pick.adapter), info.backend, info.device_type, pick.reason.describe());
+        let choice = if choice.is_explicit() { format!("; RUNE_GPU_BACKEND={}", choice.describe()) } else { String::new() };
+        eprintln!(
+            "rune: GPU {:?} ({}; {:?}, {:?}{pci}{driver}): {}{compositor}{choice}",
+            info.name,
+            crate::backend::label(&pick.adapter),
+            info.backend,
+            info.device_type,
+            pick.reason.describe()
+        );
     }
     pick
+}
+
+/// The backend family `RUNE_GPU_BACKEND` names for adapter selection (`vulkan`, `gl`, `cpu`;
+/// unset or `auto`/`wgpu` is automatic selection).
+pub fn adapter_choice() -> AdapterChoice {
+    AdapterChoice::from_env()
 }
 
 /// A pick that found no adapter, said always: the device it was for won't be made.

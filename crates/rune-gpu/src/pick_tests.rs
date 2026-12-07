@@ -1,4 +1,5 @@
-use super::{by_display, by_name, by_pci, dev_numbers, driver_name, pci_address, pci_ids, power_rank, shows};
+use super::{dev_numbers, driver_name, pci_address, pci_ids, power_rank, shows};
+use crate::pick_select::{by_display, by_name, by_pci};
 use std::path::Path;
 
 fn adapter(name: &str, backend: wgpu::Backend, pci: &str) -> wgpu::AdapterInfo {

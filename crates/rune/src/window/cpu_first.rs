@@ -17,6 +17,10 @@
 /// - `"auto"` selects [`CpuFirst::Auto`].
 /// - Unset, empty, or unrecognized values leave the builder value in effect.
 ///
+/// `RUNE_GPU_BACKEND=cpu` also selects [`CpuFirst::Only`] on desktop, and
+/// `RUNE_GPU_BACKEND=vulkan`/`gl` (or their aliases) keeps adapter selection on that backend
+/// without changing the CPU-first mode.
+///
 /// # Platform notes
 ///
 /// - **Windows**: applies to visible opaque windows that do not already hold a GPU device. Under
@@ -119,10 +123,20 @@ impl CpuFirst {
         env.and_then(Self::parse_env).unwrap_or(self)
     }
 
-    /// Effective mode on desktop, resolving `RUNE_CPU_FIRST` over `self`.
+    /// Effective mode on desktop, resolving `RUNE_CPU_FIRST` over `self`. `RUNE_GPU_BACKEND=cpu`
+    /// asks for the CPU painter as well, so it selects [`Self::Only`] unless a frame needs a
+    /// GPU-only feature.
     #[cfg_attr(not(any(target_os = "windows", target_os = "linux", target_os = "macos", test)), allow(dead_code))]
     pub(crate) fn effective(self) -> Self {
-        self.resolve(crate::env::var("RUNE_CPU_FIRST").as_deref())
+        let resolved = self.resolve(crate::env::var("RUNE_CPU_FIRST").as_deref());
+        if matches!(
+            crate::gpu::adapter_choice::AdapterChoice::from_env(),
+            crate::gpu::adapter_choice::AdapterChoice::Cpu
+        ) {
+            Self::Only
+        } else {
+            resolved
+        }
     }
 
     /// Whether a desktop window opens on the CPU renderer given its transparency, whether this
